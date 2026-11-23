@@ -803,7 +803,12 @@ def analyze_image(file: UploadFile = File(...)):
         enqueue_log("analysis_error", detail)
         raise HTTPException(status_code=400, detail=detail)
 
+    processing_started_at = time.perf_counter()
     intensities = compute_grid_intensities(template, sample, int(grid_cells))
+    difference_grid_ms = round(
+        (time.perf_counter() - processing_started_at) * 1000.0, 3
+    )
+
     difference_grid_png = render_difference_grid(intensities, int(grid_cells), int(expected_size))
     source_grid_png = render_source_with_grid(source_rgb, int(grid_cells))
 
@@ -811,6 +816,7 @@ def analyze_image(file: UploadFile = File(...)):
     model_metadata = app.state.model_metadata
     prediction = None
     prediction_message = None
+    model_inference_ms = None
 
     if model is None:
         prediction_message = "Модель ще не навчена — показано лише різницеву сітку"
@@ -829,6 +835,7 @@ def analyze_image(file: UploadFile = File(...)):
             from model_trainer import predict_sample
 
             threshold = float(model_metadata.get("threshold", MODEL_DECISION_THRESHOLD))
+            inference_started_at = time.perf_counter()
             probability = float(predict_sample(model, intensities))
             has_defect = probability >= threshold
             confidence = max(probability, 1.0 - probability)
@@ -840,6 +847,9 @@ def analyze_image(file: UploadFile = File(...)):
                 "confidence": round(float(confidence), 6),
                 "threshold": threshold
             }
+            model_inference_ms = round(
+                (time.perf_counter() - inference_started_at) * 1000.0, 3
+            )
         except Exception as error:
             prediction_message = "Не вдалося отримати прогноз моделі"
             enqueue_log(
@@ -854,6 +864,28 @@ def analyze_image(file: UploadFile = File(...)):
         )
     else:
         prediction_text = prediction_message or "Модель ще не навчена"
+
+    total_processing_ms = round(
+        difference_grid_ms + (model_inference_ms or 0.0), 3
+    )
+    timing_parts = [
+        f"різницева сітка {difference_grid_ms:.3f} мс"
+    ]
+    if model_inference_ms is not None:
+        timing_parts.append(
+            f"передача ознак у модель і отримання результату {model_inference_ms:.3f} мс"
+        )
+    timing_parts.append(f"разом {total_processing_ms:.3f} мс")
+
+    enqueue_log(
+        "analysis_timing",
+        "Час обробки зображення: " + ", ".join(timing_parts),
+        timings={
+            "difference_grid_ms": difference_grid_ms,
+            "model_inference_ms": model_inference_ms,
+            "total_ms": total_processing_ms
+        }
+    )
 
     enqueue_log(
         "analysis_complete",
@@ -944,11 +976,16 @@ def train_model_endpoint(file: UploadFile = File(...)):
             total=epochs
         )
 
+        training_timings = {}
+        features_started_at = time.perf_counter()
         features, labels, skipped_features = extract_training_features(
             contents,
             template,
             grid_cells,
             expected_size
+        )
+        training_timings["difference_grids_seconds"] = round(
+            time.perf_counter() - features_started_at, 4
         )
 
         if skipped_features:
@@ -983,7 +1020,29 @@ def train_model_endpoint(file: UploadFile = File(...)):
             hidden_layers=hidden_layers,
             hidden_units=hidden_units,
             random_state=random_state,
-            progress_callback=report_progress
+            progress_callback=report_progress,
+            timings=training_timings
+        )
+
+        training_timings["total_seconds"] = round(
+            training_timings.get("difference_grids_seconds", 0.0)
+            + training_timings.get("model_setup_seconds", 0.0)
+            + training_timings.get("training_seconds", 0.0)
+            + training_timings.get("metrics_seconds", 0.0),
+            4
+        )
+        enqueue_log(
+            "model_training_timing",
+            "Час етапів навчання: різницеві сітки "
+            f"{training_timings.get('difference_grids_seconds', 0.0):.3f} с, "
+            "підготовка та передача ознак у модель "
+            f"{training_timings.get('model_setup_seconds', 0.0):.3f} с, "
+            "епохи навчання "
+            f"{training_timings.get('training_seconds', 0.0):.3f} с, "
+            "розрахунок метрик "
+            f"{training_timings.get('metrics_seconds', 0.0):.3f} с, "
+            f"разом {training_timings['total_seconds']:.3f} с",
+            timings=training_timings
         )
 
         trained_at = datetime.now().astimezone().isoformat()

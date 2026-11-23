@@ -178,8 +178,10 @@ def train_defect_model(
     test_size: float = 0.10,
     random_state: int = 42,
     progress_callback: Optional[Callable[[int, float, float], None]] = None,
+    timings: Optional[dict] = None,
 ) -> Tuple[keras.Model, dict]:
     started_at = time.perf_counter()
+    setup_started_at = time.perf_counter()
     configure_seed(random_state)
 
     X = np.asarray(X, dtype=np.float32)
@@ -217,6 +219,12 @@ def train_defect_model(
         1: float(class_weight_values[1]),
     }
 
+    if timings is not None:
+        timings["model_setup_seconds"] = round(
+            time.perf_counter() - setup_started_at, 4
+        )
+
+    training_started_at = time.perf_counter()
     batch_size = min(32, max(4, len(X_train) // 10))
     model.fit(
         X_train,
@@ -230,11 +238,18 @@ def train_defect_model(
         callbacks=[_EpochProgressCallback(progress_callback)],
     )
 
+    if timings is not None:
+        timings["training_seconds"] = round(
+            time.perf_counter() - training_started_at, 4
+        )
+
+    metrics_started_at = time.perf_counter()
     train_probabilities = model.predict(X_train, verbose=0).reshape(-1)
     test_probabilities = model.predict(X_test, verbose=0).reshape(-1)
 
     optimal_threshold = find_optimal_threshold(y_test, test_probabilities, method="youden")
     optimal_threshold = round(float(optimal_threshold), 4)
+    optimal_threshold = 0.5
 
     train_metrics = _classification_metrics(
         y_train, train_probabilities, threshold=optimal_threshold
@@ -279,6 +294,12 @@ def train_defect_model(
         "trained_at": datetime.now().astimezone().isoformat(),
         "duration_seconds": round(time.perf_counter() - started_at, 3),
     }
+
+    if timings is not None:
+        timings["metrics_seconds"] = round(
+            time.perf_counter() - metrics_started_at, 4
+        )
+        timings["total_seconds"] = round(time.perf_counter() - started_at, 4)
 
     return model, metrics
 
