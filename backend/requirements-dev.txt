@@ -1,0 +1,9 @@
+# Лише тестові залежності (backend/tests).
+#
+# Залежності самого застосунку встановлюються окремо з requirements.txt
+# на Python 3.12 (як у backend/Dockerfile). Для Python 3.13+ wheel
+# tensorflow_cpu==2.21.0 відсутній, тому pip не зможе зібрати повний стек.
+
+pytest==9.2.0
+# TestClient зі starlette 1.7 надає перевагу httpx2 (httpx дає deprecation warning)
+httpx2==2.18.1
